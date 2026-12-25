@@ -44,7 +44,7 @@ const commitMessageProblems = (message) => {
       (line) =>
         `"${line.trim()}": Co-authored-by trailers are not allowed. Remove the line.`
     );
-  if (/^Merge /.test(header)) return problems;
+  if (/^(Merge |Revert ")/.test(header)) return problems;
   if (!HEADER.test(header)) {
     problems.push(
       `"${header}" is not a Conventional Commit. Use "type: description" with a lowercase type from: ${TYPES.join(', ')}.`
