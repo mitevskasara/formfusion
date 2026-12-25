@@ -56,21 +56,55 @@ src/
 index.d.ts            Hand-maintained TypeScript types (edit by hand)
 index.js, index.mjs   Generated CJS/ESM bundles (esbuild). Git-ignored, never edit or commit.
 style.css             Generated, prefixed and minified CSS. Git-ignored, never edit or commit.
+scripts/              Zero-dependency checks: eslint-plugin.mjs (project lint rules), check-package.mjs
+                      (package invariants + gzip budget), check-git.mjs (commits, branches, staged files).
+                      Use .mjs only: build-js deletes top-level folders that contain .js files.
+.githooks/            commit-msg and pre-commit hooks, enabled by `npm install` (core.hooksPath)
+.claude/              Claude Code settings and hooks (guard, format + lint on edit, verify on stop),
+                      reviewer agents (agents/), the review-branch skill and review-protocol.md
 ```
 
 ## Commands
 
 ```bash
-npm install
+npm install            # also enables the git hooks in .githooks/
 npm test               # jest (jsdom)
-npm run lint           # eslint (flat config in eslint.config.mjs)
+npm run lint           # eslint (flat config in eslint.config.mjs + scripts/eslint-plugin.mjs)
 npm run typecheck      # tsc --noEmit over index.d.ts
 npm run build          # prefix + minify CSS, then build index.js / index.mjs
+npm run check-package  # package invariants and the gzip budget (after build)
+npm run check-branch   # branch name follows type/topic
+npm run docs-impact    # whether this branch needs a docs update, and which docs files
 npm run format         # prettier --write .
 npm run check-format   # prettier --check .
+npm run verify         # everything CI runs, in order
 ```
 
-Before you finish any change, run `npm run lint`, `npm run typecheck`, `npm run check-format` and `npm test`. CI (`.github/workflows/ci.yml`) runs all of them plus `npm run build` on every PR and on every push to `main`. Lint must have no errors, and new code shouldn't add warnings. If you touched `src/`, also run `npm run build` to check that it still builds and to measure the bundle size. The build output is git-ignored. `publish.yml` builds it fresh before every `npm publish`.
+Before you finish any change, run `npm run verify`. CI (`.github/workflows/ci.yml`) runs the same checks on every PR and on every push to `main`, and on PRs also checks the branch name and every commit message. Lint must have no errors, and new code shouldn't add warnings. The build output is git-ignored. `publish.yml` builds it fresh before every `npm publish`.
+
+## Enforcement
+
+The rules in this file are enforced wherever a check can do it. A failing check is never bypassed (`--no-verify`, disabling a rule, raising a budget without a reason). Fix the cause, or raise the rule itself in the PR.
+
+| Rule                                                                                                                               | Enforced by                                                                 |
+| ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Comments in library code: JSDoc that adds information, or a rare one-line `//` explaining why; nothing that restates names or code | ESLint `formfusion/comments` (tested by `npm run test:tooling`)             |
+| No APIs newer than ES2018 in `src/`                                                                                                | ESLint `no-restricted-properties` / `no-restricted-globals`                 |
+| Library code imports only `react` and relative modules                                                                             | ESLint `no-restricted-imports`                                              |
+| `aria-*` is rendered in JSX, never set on the DOM                                                                                  | ESLint `no-restricted-syntax`                                               |
+| Validation stays native: `setCustomValidity`, `SET_ERRORS` and regex checks on values only in `validate.js`, never `noValidate`    | ESLint `formfusion/native-validation`                                       |
+| No runtime `dependencies`, `react` as the only peer, `sideEffects: ["*.css"]`                                                      | `check-package`                                                             |
+| Gzip size within budget (`GZIP_BUDGET_BYTES`); raising it needs a justification in the PR                                          | `check-package`                                                             |
+| Conventional Commits with lowercase types                                                                                          | `commit-msg` hook, CI                                                       |
+| No `Co-authored-by:` trailers in commit messages                                                                                   | `commit-msg` hook, CI                                                       |
+| Features and public API changes come with a docs PR, or a stated reason why none is needed                                         | Docs workflow (`scripts/check-docs.mjs`)                                    |
+| Agents push or open a PR only after the reviewers passed for that exact commit                                                     | `review-branch` skill, `scripts/review-gate.mjs`, `.claude/hooks/guard.mjs` |
+| `type/topic` branches, no commits on `main`                                                                                        | `pre-commit` hook, CI                                                       |
+| Generated, release-owned and local files are never committed                                                                       | `pre-commit` hook                                                           |
+| Agents don't edit generated or release-owned files, skip hooks, force-push, push to `main`, tag or publish                         | `.claude/hooks/guard.mjs`                                                   |
+| Agents' edits are formatted and linted immediately; a turn can't end with failing checks                                           | `.claude/hooks/after-edit.mjs`, `.claude/hooks/verify-on-stop.mjs`          |
+
+When you add a rule to this file that a check can enforce, add the check in the same PR.
 
 ## Code conventions
 
@@ -78,12 +112,18 @@ Before you finish any change, run `npm run lint`, `npm run typecheck`, `npm run 
 - **Formatting (Prettier):** single quotes, semicolons, 2-space indent, `es5` trailing commas. Don't fight the formatter. In `.prettierignore`, generated root files are anchored (`/index.js`), so `src/**/index.js` is still formatted. Keep it that way. `/CHANGELOG.md` is ignored too, because Release Please writes it in its own style.
 - **Linting (ESLint 9):** `@eslint/js` recommended, `react` and `react-hooks` rules. Prefix intentionally unused args and caught errors with `_` (`catch (_error)`). Comment empty catch blocks. Don't use redundant `Boolean(...)` casts.
 - **Types:** `index.d.ts` is checked by `npm run typecheck` in strict mode, so keep it compiling. Form value types are opt-in: `useForm<T>` never infers `T` from `initialValues` (`NoInfer`), so untyped code and dynamic names like `setFieldValue(e.target.name, …)` keep compiling. Check type changes with a strict typed usage example, including `@ts-expect-error` cases.
-- **No comments, unless really needed.** Code explains itself through names and structure. Don't write comments that restate the code, narrate design intent ("Form never subscribes…"), or document constraints and edge cases ("Selectors must return plain values…", "Catch updates between render and subscribe"). Rules and rationale belong in `AGENTS.md`, tests or the commit message. The only allowed comments are:
+- **Comments, in order of preference.**
 
-  - JSDoc on the public API in `index.d.ts` (e.g. `/** @deprecated */`);
-  - the comment lint requires in an intentionally empty `catch` block.
+  1. **Clear, clean, self-explanatory code.** Names and structure explain the code. Before you write any comment, try a clearer name, a small extracted function or a test.
+  2. **JSDoc where code can't say it all.** Put `/** … */` directly above the declaration it documents. Use it to say:
+     - what a hook, component or helper does and how to use it, when its name can't say that (e.g. which state a hook subscribes to, so what re-renders it);
+     - which values a param accepts when its type allows more than it should. A `name: string` that must match a field's `name` attribute says so, with an example (`'billing.email'`);
+     - behaviour a caller would otherwise get wrong (what is returned when, what is never called).
+  3. **A one-line `//` comment, only when absolutely necessary.** It explains _why_ a line that would confuse a reader is there, such as a browser workaround, an off-by-one or a non-obvious calculation. It sits directly above that line or at its end. In CSS, the same rule applies to a one-line `/* */` (e.g. a negative margin, or a vendor-specific rule). These cases are rare.
 
-  If you think a comment is needed, try a clearer name, a small extracted function or a test first.
+  Not allowed: comments that restate the name or the code (`// checks validation` or `/** Checks validation. */` above `checkValidation`), `@param` tags without a description or with one that restates the param's name, empty or floating JSDoc, multi-line `//` runs, `/* */` blocks in JS, a `//` comment on a function (use JSDoc), commented-out code, TODOs (open an issue), inline ESLint config (it's disabled in `src/`), and comments that narrate design or rationale (that belongs in `AGENTS.md`, tests or the commit message). The comment lint requires in an intentionally empty `catch` block is allowed. Public API types and `/** @deprecated */` live in `index.d.ts`.
+
+  `formfusion/comments` (`scripts/eslint-plugin.mjs`) enforces the form in JS and catches comments that restate names or code word for word. Whether a comment adds real value is still the author's and the reviewer's call.
 
 - **Components:** function components with default exports, one per file in `src/components/`, named in PascalCase. Destructure props with defaults in the signature and pass the rest through with `...rest`. Use `forwardRef` where a ref is exposed (as `Form` does).
 - **Hooks:** anything that calls a React hook must be named `use*` (e.g. `useConnect`, not `connect`) and must call hooks unconditionally, at the top level. Never put a hook call behind a ternary or an `if`.
@@ -115,9 +155,36 @@ Before you finish any change, run `npm run lint`, `npm run typecheck`, `npm run 
   - **Refactor:** existing tests must keep passing unchanged. Don't add tests for a refactor.
 - Rendering and a11y guarantees are covered as described in [Goals](#goals).
 
+## Documentation
+
+The docs site lives in a separate repository, [formfusion-docs](https://github.com/mitevskasara/formfusion-docs). Its API pages are generated from JSON in `src/data/` (one file per component or hook), and the type and rule pages from `src/constants/types.ts` and `src/constants/patterns.ts`. A change that users can see must update the docs too: a new feature, prop, type, rule or validation message, a changed default or behaviour, or a deprecation.
+
+- Run `npm run docs-impact` before you open a PR. It says whether the change needs a docs decision, and which docs files the changed code maps to.
+- Open a PR in `formfusion-docs` on a branch with the same name, and link it in this PR's description: `Docs: https://github.com/mitevskasara/formfusion-docs/pull/<number>`. If the docs stay correct, write `Docs: not needed, <why>` instead.
+- Update only the current docs. `src/data/v1/` and `src/pages/docs/v1/` are a frozen snapshot of 1.x.
+- Merge the docs PR once the release that contains the change is published to npm, so the site never documents an unreleased version.
+
+The Docs workflow (`.github/workflows/docs.yml`) requires the `Docs:` line whenever a PR has a `feat` or breaking commit, or changes the public surface (`index.d.ts`, `src/index.js`, `README.md`, or the type, rule and message constants). It also checks that a linked docs PR exists and wasn't closed without merging.
+
+## Review
+
+Every branch is reviewed by the reviewer agents in `.claude/agents/` before it is pushed. Run the `review-branch` skill (`/review-branch` in Claude Code). It runs `npm run verify`, picks the reviewers for the changed files (`node scripts/review-gate.mjs plan`), runs them in parallel and reports their findings.
+
+| Reviewer               | Runs for                                                                | Checks                                                                                             |
+| ---------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `code-reviewer`        | every change                                                            | correctness, conventions, public API, tests, commits, docs decision                                |
+| `a11y-reviewer`        | components, `useConnect`, validation props, `src/style.css`             | labels, `aria-*`, live errors, keyboard and focus, `Select` widget pattern, contrast, focus styles |
+| `performance-reviewer` | library code, `package.json`, `esbuild.js`                              | field-level re-renders, selectors, work per keystroke, bundle size and tree-shaking                |
+| `security-reviewer`    | patterns, helpers, components, packages, workflows, scripts, `.claude/` | ReDoS, prototype pollution, XSS, dependencies, workflow injection, hooks                           |
+| `validation-reviewer`  | components, hooks, constants, validation utils                          | native constraint validation, pattern correctness and placement, validity kept in sync             |
+
+All five follow `.claude/review-protocol.md`: they are read-only, they verify every finding with a concrete scenario, and they end with `VERDICT: pass|fail`. A blocking finding stops the push. Fix it, commit, and review again, because the review covers one commit. When every reviewer passes, the skill records it with `node scripts/review-gate.mjs record`, and only then does the guard allow `git push` and `gh pr create`. Never write a review record any other way.
+
+The `formfusion/native-validation` lint rule catches the mechanical part of Goal 3. The validation reviewer covers what lint can't see, such as a feature that checks values in JS instead of through a pattern, or validity that goes stale after `setFieldValue` or a reset.
+
 ## Commit conventions
 
-Releases are generated from commit messages by Release Please, so commits **must** follow [Conventional Commits](https://www.conventionalcommits.org/) with **lowercase** types: `type: short imperative description`, with no trailing period and an optional body. Older history uses capitalized types (`Fix:`, `Feat:`). Don't copy that style.
+Releases are generated from commit messages by Release Please, so commits **must** follow [Conventional Commits](https://www.conventionalcommits.org/) with **lowercase** types: `type: short imperative description`, with no trailing period and an optional body. Older history uses capitalized types (`Fix:`, `Feat:`). Don't copy that style. Commit messages never contain a `Co-authored-by:` trailer, for people or for AI tools.
 
 | Type        | Use for                                | Release effect |
 | ----------- | -------------------------------------- | -------------- |
