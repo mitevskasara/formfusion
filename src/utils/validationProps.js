@@ -2,19 +2,12 @@ import inputTypes from '../constants/types';
 import nativeTypes from '../constants/nativeTypes';
 import hiddenTypes from '../constants/hidden';
 import inputModes from '../constants/inputmodes';
-import { onPaste } from './helpers';
+import { callAll, onPaste } from './helpers';
 import { updateValidity } from './validate';
 
-function getValidationProps(type, validation, options) {
-  const {
-    mask,
-    pattern,
-    maxLength,
-    inputMode,
-    onValidate,
-    validateOnChange,
-    validateOnBlur,
-  } = options;
+function getValidationProps(type, validation, props, options) {
+  const { pattern, maxLength, inputMode } = props;
+  const { mask, onValidate, validateOnChange, validateOnBlur } = options;
   const combinedPatterns = typeof type === 'object' ? type.patterns : [];
   const isNative = nativeTypes.includes(type);
   const validate = (e) => onValidate(e, validation);
@@ -30,14 +23,16 @@ function getValidationProps(type, validation, options) {
     'data-mask': mask,
     'data-type': inputTypes[type] && type,
     maxLength: mask ? mask.length : maxLength,
-    inputMode: inputMode || inputModes[type] || 'text',
-    onPaste: mask ? onPaste : undefined,
-    onInput:
+    inputMode: inputMode || inputModes[type],
+    onPaste: callAll(mask && onPaste, props.onPaste),
+    onInput: callAll(
       mask || validateOnChange
         ? validate
         : (e) => updateValidity(e.target, validation),
-    onBlur: validateOnBlur ? validate : undefined,
-    onInvalid: validate,
+      props.onInput
+    ),
+    onBlur: callAll(validateOnBlur && validate, props.onBlur),
+    onInvalid: callAll(validate, props.onInvalid),
   };
 }
 

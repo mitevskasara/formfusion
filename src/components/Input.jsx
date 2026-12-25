@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import useFormHelpers from '../hooks/useFormHelpers';
 import { resolveValidation } from '../utils/validate';
 import getValidationProps from '../utils/validationProps';
+import { callAll } from '../utils/helpers';
 
 const Input = ({
   type,
@@ -46,6 +47,8 @@ const Input = ({
     : 'FormFusion-Input__root__field__helper-text';
 
   const isCheckbox = type === 'checkbox';
+  const isCheckable = isCheckbox || type === 'radio';
+  const isChecked = isCheckbox ? Boolean(value) : value === rest.value;
   const Component = isCheckbox ? 'label' : React.Fragment;
   const componentProps = isCheckbox
     ? {
@@ -71,27 +74,28 @@ const Input = ({
         <input
           {...rest}
           ref={ref}
-          defaultValue={controlled || isCheckbox ? undefined : value}
-          value={isCheckbox ? rest.value : controlled ? value || '' : undefined}
-          checked={controlled && isCheckbox ? Boolean(value) : undefined}
+          defaultValue={controlled || isCheckable ? undefined : value}
+          value={
+            isCheckable ? rest.value : controlled ? (value ?? '') : undefined
+          }
+          checked={controlled && isCheckable ? isChecked : undefined}
           defaultChecked={
-            !controlled && isCheckbox
-              ? (value ?? rest.defaultChecked)
+            !controlled && isCheckable
+              ? value == null
+                ? rest.defaultChecked
+                : isChecked
               : undefined
           }
           data-testid="input"
           className={inputClasses}
-          {...getValidationProps(type, validation, {
+          {...getValidationProps(type, validation, rest, {
             mask,
-            pattern: rest.pattern,
-            maxLength: rest.maxLength,
-            inputMode: rest.inputMode,
             onValidate,
             validateOnChange,
             validateOnBlur,
           })}
-          onChange={controlled ? onChange : undefined}
-          onFocus={controlled ? onFocus : undefined}
+          onChange={callAll(controlled && onChange, rest.onChange)}
+          onFocus={callAll(controlled && onFocus, rest.onFocus)}
           aria-describedby={helperText && `FormFusion-${fieldId}-helperText`}
           aria-invalid={error ? 'true' : 'false'}
           aria-errormessage={error ? `FormFusion-${fieldId}-error` : undefined}
