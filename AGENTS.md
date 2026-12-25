@@ -57,8 +57,9 @@ index.d.ts            Hand-maintained TypeScript types (edit by hand)
 index.js, index.mjs   Generated CJS/ESM bundles (esbuild). Git-ignored, never edit or commit.
 style.css             Generated, prefixed and minified CSS. Git-ignored, never edit or commit.
 scripts/              Zero-dependency checks: eslint-plugin.mjs (project lint rules), check-package.mjs
-                      (package invariants + gzip budget), check-git.mjs (commits, branches, staged files).
-                      Use .mjs only: build-js deletes top-level folders that contain .js files.
+                      (package invariants + gzip budget), check-git.mjs (commits, branches, staged files),
+                      check-docs.mjs (docs decision), review-gate.mjs (review records), and their
+                      *.test.mjs files. Use .mjs only: build-js deletes top-level folders that contain .js files.
 .githooks/            commit-msg and pre-commit hooks, enabled by `npm install` (core.hooksPath)
 .claude/              Claude Code settings and hooks (guard, format + lint on edit, verify on stop),
                       reviewer agents (agents/), the review-branch skill and review-protocol.md
@@ -69,6 +70,7 @@ scripts/              Zero-dependency checks: eslint-plugin.mjs (project lint ru
 ```bash
 npm install            # also enables the git hooks in .githooks/
 npm test               # jest (jsdom)
+npm run test:tooling   # node --test for scripts/ (lint rules, guard hook)
 npm run lint           # eslint (flat config in eslint.config.mjs + scripts/eslint-plugin.mjs)
 npm run typecheck      # tsc --noEmit over index.d.ts
 npm run build          # prefix + minify CSS, then build index.js / index.mjs
@@ -178,13 +180,13 @@ Every branch is reviewed by the reviewer agents in `.claude/agents/` before it i
 | `security-reviewer`    | patterns, helpers, components, packages, workflows, scripts, `.claude/` | ReDoS, prototype pollution, XSS, dependencies, workflow injection, hooks                           |
 | `validation-reviewer`  | components, hooks, constants, validation utils                          | native constraint validation, pattern correctness and placement, validity kept in sync             |
 
-All five follow `.claude/review-protocol.md`: they are read-only, they verify every finding with a concrete scenario, and they end with `VERDICT: pass|fail`. A blocking finding stops the push. Fix it, commit, and review again, because the review covers one commit. When every reviewer passes, the skill records it with `node scripts/review-gate.mjs record`, and only then does the guard allow `git push` and `gh pr create`. Never write a review record any other way.
+All five follow `.claude/review-protocol.md`: they are read-only, they verify every finding with a concrete scenario, and they end with `VERDICT: pass|fail`. A blocking finding stops the push. Fix it, commit, and review again, because the review covers one commit. When every reviewer passes, the skill records it with `node scripts/review-gate.mjs record`, and only then does the guard allow `git push` and `gh pr create`. Run each of them as a command of its own, not chained with `&&`, `;` or `|` and not wrapped in `bash -c` or `$(…)`, and push only the current branch: the guard checks the commit that is `HEAD` when the command starts. Never write a review record any other way.
 
 The `formfusion/native-validation` lint rule catches the mechanical part of Goal 3. The validation reviewer covers what lint can't see, such as a feature that checks values in JS instead of through a pattern, or validity that goes stale after `setFieldValue` or a reset.
 
 ## Commit conventions
 
-Releases are generated from commit messages by Release Please, so commits **must** follow [Conventional Commits](https://www.conventionalcommits.org/) with **lowercase** types: `type: short imperative description`, with no trailing period and an optional body. Older history uses capitalized types (`Fix:`, `Feat:`). Don't copy that style. Commit messages never contain a `Co-authored-by:` trailer, for people or for AI tools.
+Releases are generated from commit messages by Release Please, so commits **must** follow [Conventional Commits](https://www.conventionalcommits.org/) with **lowercase** types: `type: short imperative description`, with no trailing period and an optional body. Older history uses capitalized types (`Fix:`, `Feat:`). Don't copy that style. Commit messages never contain a `Co-authored-by:` trailer, for people or for AI tools. Merge commits and git's default revert message (`Revert "fix: …"`) are accepted as they are.
 
 | Type        | Use for                                | Release effect |
 | ----------- | -------------------------------------- | -------------- |
