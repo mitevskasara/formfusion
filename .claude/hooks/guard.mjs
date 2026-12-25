@@ -22,7 +22,9 @@ const NOT_STANDALONE =
   'run git push or gh pr create on its own, not chained or wrapped, so the review gate checks the commit that is pushed';
 const SKIPS_HOOKS = 'git hooks must not be skipped';
 const GIT_ENV_OVERRIDE =
-  'git environment overrides (GIT_CONFIG_*, GIT_DIR, …) are not allowed';
+  'environment overrides that change what git reads (GIT_CONFIG_*, GIT_DIR, HOME, …) are not allowed';
+const EXPANDED_WORD =
+  'the guard cannot check words the shell expands (globs, braces, $VAR, substitutions): write the argument out';
 
 const SUBSTITUTION = '$(…)';
 const SHELL_KEYWORDS = new Set([
@@ -61,14 +63,26 @@ const WRITE_COMMANDS = new Set([
 ]);
 const IN_PLACE_EDITORS = new Set(['sed', 'perl']);
 const ENV_COMMANDS = new Set(['env', 'export', 'declare', 'typeset']);
+const COMMAND_RUNNERS = new Set(['xargs', 'parallel']);
+const CHECKED_COMMANDS = new Set(['git', 'gh', 'npm', ...SHELLS]);
+const TEST_COMMANDS = new Set(['[', '[[']);
+const MESSAGE_VALUE_OPTIONS = new Set([
+  '-m',
+  '--message',
+  '-t',
+  '--title',
+  '-b',
+  '--body',
+]);
 const RELEASE_COMMANDS = new Set(['publish', 'unpublish', 'version']);
 
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 const GIT_ENV =
-  /^GIT_(CONFIG|DIR$|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|EXEC_PATH|OBJECT_DIRECTORY|ALTERNATE)/;
+  /^(GIT_(CONFIG|DIR$|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|EXEC_PATH|OBJECT_DIRECTORY|ALTERNATE)|HOME$|XDG_CONFIG_HOME$)/;
 const PROTECTED_PATH = /(^|\/)\.git(\/|$)|formfusion-review/;
 const CONFIG_READS =
   /^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|get|list)$/;
+const CONFIG_OPTIONS_WITH_VALUE = new Set(['-f', '--file', '--blob', '--type']);
 const PUSH_OPTIONS = /^(-[uqv]+|--set-upstream|--quiet|--verbose)$/;
 const MESSAGE_OPTIONS = new Set([
   '-m',
@@ -99,41 +113,75 @@ const git = (...args) =>
  * command, redirect targets are collected apart from the words, heredoc
  * bodies are skipped, and the text of every `$(…)`, `<(…)` and backtick
  * substitution is returned in `nested` to be checked on its own.
+ * Each segment's `expands` marks the words the shell would still expand
+ * (globs, braces, `$`, substitutions). `unmodeled` lists the shell syntax the
+ * parser can't follow, such as `$'…'`, `((` or an unquoted heredoc that
+ * expands; the guard blocks a command that uses any of it.
  * With `untilParen`, parsing stops at the `)` that closes a substitution.
  */
 const parse = (script, start = 0, untilParen = false) => {
   const segments = [];
   const nested = [];
   const heredocs = [];
+  const unmodeled = [];
   let words = [];
+  let expands = [];
   let targets = [];
+  let targetExpands = [];
   let word = null;
+  let wordQuoted = false;
+  let wordExpands = false;
   let pending = null;
   let depth = 0;
 
   const append = (text) => {
     word = (word === null ? '' : word) + text;
   };
+  const appendQuoted = (text) => {
+    wordQuoted = true;
+    append(text);
+  };
+  const appendExpanding = (text) => {
+    wordExpands = true;
+    append(text);
+  };
   const endWord = () => {
     if (word === null) return;
-    if (pending === 'target') targets.push(word);
-    else if (pending === 'heredoc' || pending === 'heredoc-dash') {
-      heredocs.push({ delimiter: word, dash: pending === 'heredoc-dash' });
-    } else if (pending !== 'input') words.push(word);
+    if (pending === 'target') {
+      targets.push(word);
+      targetExpands.push(wordExpands);
+    } else if (pending === 'heredoc' || pending === 'heredoc-dash') {
+      heredocs.push({
+        delimiter: word,
+        dash: pending === 'heredoc-dash',
+        quoted: wordQuoted,
+      });
+    } else if (pending !== 'input') {
+      words.push(word);
+      expands.push(wordExpands);
+    }
     word = null;
+    wordQuoted = false;
+    wordExpands = false;
     pending = null;
   };
   const endSegment = () => {
     endWord();
-    if (words.length || targets.length) segments.push({ words, targets });
+    if (words.length || targets.length) {
+      segments.push({ words, expands, targets, targetExpands });
+    }
     words = [];
+    expands = [];
     targets = [];
+    targetExpands = [];
   };
   const substitute = (from) => {
-    const { end } = parse(script, from, true);
-    nested.push(script.slice(from, end));
-    append(SUBSTITUTION);
-    return end;
+    if (script[from] === '(') unmodeled.push('$(( or <((');
+    const inner = parse(script, from, true);
+    unmodeled.push(...inner.unmodeled);
+    nested.push(script.slice(from, inner.end));
+    appendExpanding(SUBSTITUTION);
+    return inner.end;
   };
   const backtick = (from) => {
     let end = from;
@@ -141,19 +189,24 @@ const parse = (script, start = 0, untilParen = false) => {
       end += script[end] === '\\' ? 2 : 1;
     }
     nested.push(script.slice(from, end));
-    append(SUBSTITUTION);
+    appendExpanding(SUBSTITUTION);
     return end;
   };
   const skipHeredocs = (from) => {
     let i = from;
-    for (const { delimiter, dash } of heredocs) {
-      while (i < script.length) {
+    for (const { delimiter, dash, quoted } of heredocs) {
+      let closed = false;
+      while (i < script.length && !closed) {
         const newline = script.indexOf('\n', i);
         const end = newline === -1 ? script.length : newline;
         const line = script.slice(i, end);
         i = end + 1;
-        if ((dash ? line.replace(/^\t+/, '') : line) === delimiter) break;
+        closed = (dash ? line.replace(/^\t+/, '') : line) === delimiter;
+        if (!closed && !quoted && /[$`]/.test(line)) {
+          unmodeled.push('$ or ` in a heredoc with an unquoted delimiter');
+        }
       }
+      if (!closed) unmodeled.push(`a heredoc without its ${delimiter} line`);
     }
     heredocs.length = 0;
     return i - 1;
@@ -164,15 +217,15 @@ const parse = (script, start = 0, untilParen = false) => {
     const char = script[i];
     const next = script[i + 1];
     if (char === '\\') {
-      if (next !== '\n') append(next || '');
+      if (next !== '\n') appendQuoted(next || '');
       i++;
     } else if (char === "'") {
       const close = script.indexOf("'", i + 1);
       const end = close === -1 ? script.length : close;
-      append(script.slice(i + 1, end));
+      appendQuoted(script.slice(i + 1, end));
       i = end;
     } else if (char === '"') {
-      append('');
+      appendQuoted('');
       for (i++; i < script.length && script[i] !== '"'; i++) {
         if (script[i] === '\\' && '"\\$`'.includes(script[i + 1])) {
           append(script[++i]);
@@ -180,8 +233,13 @@ const parse = (script, start = 0, untilParen = false) => {
           i = substitute(i + 2);
         } else if (script[i] === '`') {
           i = backtick(i + 1);
+        } else if (script[i] === '$') {
+          appendExpanding('$');
         } else append(script[i]);
       }
+    } else if (char === '$' && next === "'") {
+      unmodeled.push("$'…' quoting");
+      appendExpanding('$');
     } else if (char === '$' && next === '(') {
       i = substitute(i + 2);
     } else if (char === '`') {
@@ -201,6 +259,7 @@ const parse = (script, start = 0, untilParen = false) => {
     } else if (char === ')' && untilParen && depth === 0) {
       break;
     } else if (';&|()'.includes(char)) {
+      if (char === '(' && next === '(') unmodeled.push('((');
       if (char === '(') depth++;
       if (char === ')') depth--;
       endSegment();
@@ -220,10 +279,13 @@ const parse = (script, start = 0, untilParen = false) => {
         }[operator] || 'target';
     } else if (char === ' ' || char === '\t') {
       endWord();
+    } else if ('$*?[{'.includes(char)) {
+      appendExpanding(char);
     } else append(char);
   }
   endSegment();
-  return { segments, nested, end: i };
+  if (heredocs.length) skipHeredocs(script.length);
+  return { segments, nested, unmodeled, end: i };
 };
 
 const isPlainText = (script) => {
@@ -250,16 +312,20 @@ const configKeyProblem = (key) => {
   if (name.startsWith('alias.')) {
     return 'git aliases are not allowed: the guard checks the real command';
   }
-  if (/^remote\..+\.push$|^push\.default$/.test(name)) {
+  if (/^remote\..+\.(push|mirror)$|^push\.default$/.test(name)) {
     return 'push targets come only from the git push command line';
   }
   return null;
 };
 
-const gitConfigProblem = (args) =>
-  args.some((arg) => CONFIG_READS.test(arg))
-    ? null
-    : args.map(configKeyProblem).find(Boolean) || null;
+const gitConfigProblem = (args) => {
+  for (let i = 0; i < args.length; i++) {
+    if (CONFIG_READS.test(args[i])) return null;
+    if (CONFIG_OPTIONS_WITH_VALUE.has(args[i])) i++;
+    else if (!args[i].startsWith('-')) break;
+  }
+  return args.map(configKeyProblem).find(Boolean) || null;
+};
 
 const skipsHooks = (subcommand, args) => {
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
@@ -313,8 +379,8 @@ const pushProblem = (args, standalone, otherDirectory) => {
   if (other) {
     return `push only the current branch (${branch}), not ${other}: the review covers HEAD`;
   }
-  if (git('config', '--get-regexp', '^remote\\..*\\.push$')) {
-    return 'a remote.<name>.push setting decides where git push goes: remove it';
+  if (git('config', '--get-regexp', '^remote\\..*\\.(push|mirror)$')) {
+    return 'a remote.<name>.push or .mirror setting decides what git push sends: remove it';
   }
   const pushDefault = git('config', '--get', 'push.default');
   if (pushDefault && !['simple', 'current'].includes(pushDefault)) {
@@ -356,6 +422,12 @@ const gitProblem = (args, standalone) => {
   ) {
     return 'tags are created by Release Please';
   }
+  if (
+    subcommand === 'remote' &&
+    rest.some((arg) => arg.startsWith('--mirror'))
+  ) {
+    return 'mirror remotes push every ref: add the remote without --mirror';
+  }
   if (subcommand === 'send-pack' || subcommand === 'http-push') {
     return 'push only with git push';
   }
@@ -390,9 +462,16 @@ const ghProblem = (args, standalone) => {
 const commandProblem = (name, args, standalone, depth) => {
   if (SHELLS.has(name)) {
     const flag = args.findIndex((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg));
-    return flag !== -1 && args[flag + 1] !== undefined
-      ? analyze(args[flag + 1], false, depth + 1)
-      : null;
+    if (flag !== -1 && args[flag + 1] !== undefined) {
+      return analyze(args[flag + 1], false, depth + 1);
+    }
+    return args.some((arg) => !arg.startsWith('-')) && !args.includes('-s')
+      ? null
+      : `${name} would read its commands from stdin: pass them with ${name} -c`;
+  }
+  if (COMMAND_RUNNERS.has(name)) {
+    const runs = args.find((arg) => CHECKED_COMMANDS.has(basename(arg)));
+    return runs ? `run ${runs} directly, not through ${name}` : null;
   }
   if (name === 'eval') return analyze(args.join(' '), false, depth + 1);
   if (name === 'git') return gitProblem(args, standalone);
@@ -417,7 +496,30 @@ const commandProblem = (name, args, standalone, depth) => {
   return path ? `${path} is ${GIT_INTERNALS}` : null;
 };
 
-const segmentProblem = ({ words, targets }, standalone, depth) => {
+const CHECKS_ARGUMENTS = new Set([
+  ...CHECKED_COMMANDS,
+  ...WRITE_COMMANDS,
+  ...IN_PLACE_EDITORS,
+  ...ENV_COMMANDS,
+  ...COMMAND_RUNNERS,
+  'eval',
+]);
+
+const expandedArgument = (words, expands, command) =>
+  words.find(
+    (word, i) =>
+      i > command &&
+      expands[i] &&
+      !MESSAGE_VALUE_OPTIONS.has(words[i - 1]) &&
+      !/^--(message|title|body)=/.test(word)
+  );
+
+const segmentProblem = (
+  { words, expands, targets, targetExpands },
+  standalone,
+  depth
+) => {
+  if (targetExpands.some(Boolean)) return EXPANDED_WORD;
   const target = targets.find((path) => PROTECTED_PATH.test(path));
   if (target) return `${target} is ${GIT_INTERNALS}`;
   let start = 0;
@@ -427,13 +529,21 @@ const segmentProblem = ({ words, targets }, standalone, depth) => {
     if (!assignment && !SHELL_KEYWORDS.has(words[start])) break;
     start++;
   }
-  if (start < words.length && /[$`]/.test(words[start])) {
-    return 'run commands by their name, not through a variable or substitution';
+  if (
+    start < words.length &&
+    !TEST_COMMANDS.has(words[start]) &&
+    (expands[start] || words[start].startsWith('='))
+  ) {
+    return 'run commands by their literal name, not through a variable, glob, brace or substitution';
   }
   for (let i = start; i < words.length; i++) {
     if (/\s/.test(words[i])) continue;
+    const name = basename(words[i]);
+    if (CHECKS_ARGUMENTS.has(name) && expandedArgument(words, expands, i)) {
+      return EXPANDED_WORD;
+    }
     const problem = commandProblem(
-      basename(words[i]),
+      name,
       words.slice(i + 1),
       standalone && i === start,
       depth
@@ -452,7 +562,10 @@ const segmentProblem = ({ words, targets }, standalone, depth) => {
  */
 function analyze(script, standaloneAllowed, depth = 0) {
   if (depth > 4) return 'the command nests too deeply to check';
-  const { segments, nested } = parse(script);
+  const { segments, nested, unmodeled } = parse(script);
+  if (unmodeled.length) {
+    return `the guard cannot follow ${unmodeled[0]}: write the command without it`;
+  }
   const standalone =
     standaloneAllowed && segments.length === 1 && nested.every(isPlainText);
   for (const inner of nested) {

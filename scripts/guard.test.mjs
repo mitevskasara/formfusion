@@ -197,13 +197,68 @@ describe('guard: review gate', () => {
       ],
     ]);
 
-    it('blocks a push while remote.<name>.push is configured', () => {
-      git('config', 'remote.origin.push', 'HEAD:main');
-      try {
-        assert.equal(guard(bash('git push')), 2);
-      } finally {
-        git('config', '--unset', 'remote.origin.push');
+    it('blocks a push while remote.<name>.push or .mirror is configured', () => {
+      for (const key of ['remote.origin.push', 'remote.origin.mirror']) {
+        git('config', key, key.endsWith('push') ? 'HEAD:main' : 'true');
+        try {
+          assert.equal(guard(bash('git push')), 2);
+        } finally {
+          git('config', '--unset', key);
+        }
       }
     });
+  });
+
+  describe('shell syntax the guard cannot follow', () => {
+    expectations([
+      [
+        "$'…' quoting that hides a command",
+        bash(`echo $'a\\' ' ; git push --force origin HEAD:main #'`),
+        2,
+      ],
+      [
+        'a substitution in an unquoted heredoc',
+        bash('cat <<EOF\n$(npm publish)\nEOF'),
+        2,
+      ],
+      ['an unquoted heredoc without expansions', bash('cat <<EOF\nx\nEOF'), 0],
+      ['<< inside (( ))', bash('(( x = 1<<EOF ))\nnpm publish'), 2],
+      ['a brace-expanded command', bash('{git,push,origin,HEAD:main}'), 2],
+      ['a globbed command name', bash('/usr/bin/gi? push origin HEAD:main'), 2],
+      ['a zsh =command', bash('=git push origin HEAD:main'), 2],
+      ['a brace-expanded argument', bash(`git commit {${SKIP_HOOKS},-m} x`), 2],
+      ['an argument from a variable', bash('npm $CMD'), 2],
+      [
+        'a review record path from variables',
+        bash(`G=.git; F=${REVIEW_DIR}; cp /tmp/a.json $G/$F/`),
+        2,
+      ],
+      ['git through xargs', bash('echo push origin main | xargs git'), 2],
+      [
+        'a shell reading stdin',
+        bash("bash <<'EOF'\ngit push origin HEAD:main\nEOF"),
+        2,
+      ],
+      [
+        'a value that looks like a read',
+        bash(`git config ${HOOKS_PATH} get`),
+        2,
+      ],
+      [
+        'a mirror setting',
+        bash('git -c remote.origin.mirror=true push origin'),
+        2,
+      ],
+      ['a mirror remote', bash('git remote add --mirror=push other x'), 2],
+      ['another HOME for git', bash('HOME=/tmp/x git push'), 2],
+      [
+        'a commit message from a quoted heredoc',
+        bash(
+          `git commit -m "$(cat <<'EOF'\nfix: x\n\nDon't run npm publish.\nEOF\n)"`
+        ),
+        0,
+      ],
+      ['a glob in a command that is not checked', bash('ls src/*.js'), 0],
+    ]);
   });
 });
