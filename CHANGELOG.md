@@ -1,5 +1,17 @@
 ## Changelog
 
+## [2.1.0](https://github.com/mitevskasara/formfusion/compare/v2.0.1...v2.1.0) (2026-12-25)
+
+
+### Features
+
+* add useFormState to read part of the form state ([cb64a41](https://github.com/mitevskasara/formfusion/commit/cb64a418747220d359524f0cf2698a66abb52461))
+
+
+### Performance Improvements
+
+* re-render the useForm component only for the state it reads ([cb64a41](https://github.com/mitevskasara/formfusion/commit/cb64a418747220d359524f0cf2698a66abb52461))
+
 ## [2.0.1](https://github.com/mitevskasara/formfusion/compare/v2.0.0...v2.0.1) (2026-12-25)
 
 
