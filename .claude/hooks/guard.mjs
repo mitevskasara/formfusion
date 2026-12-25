@@ -19,13 +19,10 @@ const PROTECTED_FILES = [
 ];
 
 const BLOCKED_COMMANDS = [
-  [
-    /--no-verify\b|\bgit\s+commit\b[^|;&]*\s-[a-zA-Z]*n/,
-    'git hooks must not be skipped',
-  ],
+  [/--no-verify\b/, 'git hooks must not be skipped'],
   [/\bgit\s+push\b.*(\s-f\b|--force)/, 'force pushes are not allowed'],
   [
-    /\bgit\s+push\b[^|;&]*[\s:]main(?!\S)/,
+    /\bgit\s+push\b[^|;&]*[\s:"']main(?![\w/-])/,
     'main is protected: push a branch and open a pull request',
   ],
   [
@@ -33,14 +30,24 @@ const BLOCKED_COMMANDS = [
     'tags are created by Release Please',
   ],
   [/\bnpm\s+(publish|version)\b/, 'releases are automated by Release Please'],
-  [/\bgit\s+config\b.*core\.hooksPath/, 'git hooks must stay enabled'],
+  [/\bcore\.hooksPath\b/i, 'git hooks must stay enabled'],
   [
     /formfusion-review/,
     'review records are written only by node scripts/review-gate.mjs record',
   ],
 ];
 
-const NEEDS_REVIEW = /\bgit\s+push\b|\bgh\s+pr\s+create\b/;
+const BLOCKED_OUTSIDE_QUOTES = [
+  [/\bgit\s+commit\b[^|;&]*\s-[a-zA-Z]*n/, 'git hooks must not be skipped'],
+];
+
+const PUSH_OR_PR = /\bgit\s+(?:-[cC]\s+\S+\s+)*push\b|\bgh\s+pr\s+create\b/;
+const STANDALONE_PUSH_OR_PR =
+  /^\s*(?:git\s+push|gh\s+pr\s+create)\b(?![^\n]*(?:[;&|`\n]|\$\())/;
+const PUSHES_OTHER_REFS = /^(--all|--mirror|--delete|-d|--prune)$/;
+
+const git = (...args) =>
+  spawnSync('git', args, { cwd: projectDir, encoding: 'utf8' }).stdout.trim();
 
 const reviewGateProblem = () => {
   const result = spawnSync('node', ['scripts/review-gate.mjs', 'check'], {
@@ -48,6 +55,36 @@ const reviewGateProblem = () => {
     encoding: 'utf8',
   });
   return result.status === 0 ? null : result.stderr.replace(/^✖ /, '').trim();
+};
+
+const pushTargetProblem = (command) => {
+  const args = command.replace(/["']/g, '').trim().split(/\s+/).slice(2);
+  if (args.some((arg) => PUSHES_OTHER_REFS.test(arg))) {
+    return 'push only the current branch';
+  }
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
+  const allowed = new Set([
+    'HEAD',
+    branch,
+    `HEAD:${branch}`,
+    `${branch}:${branch}`,
+  ]);
+  const refspecs = args.filter((arg) => !arg.startsWith('-')).slice(1);
+  const other = refspecs.find((refspec) => !allowed.has(refspec));
+  return other
+    ? `push only the current branch (${branch}), not ${other}: the review covers HEAD`
+    : null;
+};
+
+const pushOrPullRequestProblem = (command, unquoted) => {
+  if (!STANDALONE_PUSH_OR_PR.test(unquoted)) {
+    return 'run git push or gh pr create on its own, not chained or wrapped, so the review gate checks the commit that is pushed';
+  }
+  if (/^\s*git\s+push\b/.test(unquoted)) {
+    const problem = pushTargetProblem(command);
+    if (problem) return problem;
+  }
+  return reviewGateProblem();
 };
 
 const block = (reason) => {
@@ -60,15 +97,16 @@ const block = (reason) => {
 const { tool_name: tool, tool_input: toolInput = {} } = input;
 
 if (tool === 'Bash') {
-  const command = (toolInput.command || '').replace(
-    /"(?:\\.|[^"\\])*"|'[^']*'/g,
-    '""'
-  );
+  const command = toolInput.command || '';
+  const unquoted = command.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""');
   for (const [pattern, reason] of BLOCKED_COMMANDS) {
     if (pattern.test(command)) block(reason);
   }
-  if (NEEDS_REVIEW.test(command)) {
-    const problem = reviewGateProblem();
+  for (const [pattern, reason] of BLOCKED_OUTSIDE_QUOTES) {
+    if (pattern.test(unquoted)) block(reason);
+  }
+  if (PUSH_OR_PR.test(command)) {
+    const problem = pushOrPullRequestProblem(command, unquoted);
     if (problem) block(problem);
   }
 } else if (toolInput.file_path || toolInput.notebook_path) {
