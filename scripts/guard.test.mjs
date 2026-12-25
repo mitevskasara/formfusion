@@ -252,6 +252,18 @@ describe('guard: review gate', () => {
       ['a mirror remote', bash('git remote add --mirror=push other x'), 2],
       ['another HOME for git', bash('HOME=/tmp/x git push'), 2],
       [
+        'an unquoted message variable that splits into options',
+        bash(`V='x ${SKIP_HOOKS}'; git commit -m $V`),
+        2,
+      ],
+      ['a quoted message variable', bash('git commit -m "$MESSAGE"'), 0],
+      ['a config include', bash('git -c include.path=/tmp/cfg commit'), 2],
+      [
+        'removing the core section',
+        bash('git config --remove-section core'),
+        2,
+      ],
+      [
         'a commit message from a quoted heredoc',
         bash(
           `git commit -m "$(cat <<'EOF'\nfix: x\n\nDon't run npm publish.\nEOF\n)"`

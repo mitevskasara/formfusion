@@ -126,11 +126,14 @@ const parse = (script, start = 0, untilParen = false) => {
   const unmodeled = [];
   let words = [];
   let expands = [];
+  let splits = [];
   let targets = [];
   let targetExpands = [];
   let word = null;
   let wordQuoted = false;
   let wordExpands = false;
+  let wordSplits = false;
+  let inDoubleQuotes = false;
   let pending = null;
   let depth = 0;
 
@@ -143,6 +146,7 @@ const parse = (script, start = 0, untilParen = false) => {
   };
   const appendExpanding = (text) => {
     wordExpands = true;
+    if (!inDoubleQuotes) wordSplits = true;
     append(text);
   };
   const endWord = () => {
@@ -159,19 +163,22 @@ const parse = (script, start = 0, untilParen = false) => {
     } else if (pending !== 'input') {
       words.push(word);
       expands.push(wordExpands);
+      splits.push(wordSplits);
     }
     word = null;
     wordQuoted = false;
     wordExpands = false;
+    wordSplits = false;
     pending = null;
   };
   const endSegment = () => {
     endWord();
     if (words.length || targets.length) {
-      segments.push({ words, expands, targets, targetExpands });
+      segments.push({ words, expands, splits, targets, targetExpands });
     }
     words = [];
     expands = [];
+    splits = [];
     targets = [];
     targetExpands = [];
   };
@@ -226,6 +233,7 @@ const parse = (script, start = 0, untilParen = false) => {
       i = end;
     } else if (char === '"') {
       appendQuoted('');
+      inDoubleQuotes = true;
       for (i++; i < script.length && script[i] !== '"'; i++) {
         if (script[i] === '\\' && '"\\$`'.includes(script[i + 1])) {
           append(script[++i]);
@@ -237,6 +245,7 @@ const parse = (script, start = 0, untilParen = false) => {
           appendExpanding('$');
         } else append(script[i]);
       }
+      inDoubleQuotes = false;
     } else if (char === '$' && next === "'") {
       unmodeled.push("$'…' quoting");
       appendExpanding('$');
@@ -312,6 +321,9 @@ const configKeyProblem = (key) => {
   if (name.startsWith('alias.')) {
     return 'git aliases are not allowed: the guard checks the real command';
   }
+  if (/^include\.path$|^includeif\..+\.path$/.test(name)) {
+    return 'config includes are not allowed: the guard cannot see what they set';
+  }
   if (/^remote\..+\.(push|mirror)$|^push\.default$/.test(name)) {
     return 'push targets come only from the git push command line';
   }
@@ -319,6 +331,9 @@ const configKeyProblem = (key) => {
 };
 
 const gitConfigProblem = (args) => {
+  if (args.some((arg) => /^(--)?(remove|rename)-section$/.test(arg))) {
+    return 'removing or renaming a whole config section is not allowed: unset single keys';
+  }
   for (let i = 0; i < args.length; i++) {
     if (CONFIG_READS.test(args[i])) return null;
     if (CONFIG_OPTIONS_WITH_VALUE.has(args[i])) i++;
@@ -505,17 +520,17 @@ const CHECKS_ARGUMENTS = new Set([
   'eval',
 ]);
 
-const expandedArgument = (words, expands, command) =>
+const expandedArgument = (words, expands, splits, command) =>
   words.find(
     (word, i) =>
       i > command &&
       expands[i] &&
-      !MESSAGE_VALUE_OPTIONS.has(words[i - 1]) &&
+      (splits[i] || !MESSAGE_VALUE_OPTIONS.has(words[i - 1])) &&
       !/^--(message|title|body)=/.test(word)
   );
 
 const segmentProblem = (
-  { words, expands, targets, targetExpands },
+  { words, expands, splits, targets, targetExpands },
   standalone,
   depth
 ) => {
@@ -539,7 +554,10 @@ const segmentProblem = (
   for (let i = start; i < words.length; i++) {
     if (/\s/.test(words[i])) continue;
     const name = basename(words[i]);
-    if (CHECKS_ARGUMENTS.has(name) && expandedArgument(words, expands, i)) {
+    if (
+      CHECKS_ARGUMENTS.has(name) &&
+      expandedArgument(words, expands, splits, i)
+    ) {
       return EXPANDED_WORD;
     }
     const problem = commandProblem(
