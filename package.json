@@ -6,6 +6,7 @@
   "scripts": {
     "build-js": "find . -mindepth 1 -maxdepth 1 -type d ! -name 'node_modules' ! -name 'src' ! -name 'plugins' -exec sh -c 'find \"{}\" -type f -name \"*.js\" | read' \\; -exec rm -rf {} \\; && node esbuild.js",
     "test": "jest",
+    "test:tooling": "node --test scripts/*.test.mjs",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "prefix-css": "postcss src/style.css -u autoprefixer -o ./style.css --no-map",
@@ -95,7 +96,8 @@
     "testPathIgnorePatterns": [
       "<rootDir>/node_modules/",
       "<rootDir>/.history/",
-      "<rootDir>/src/__tests__/utils/"
+      "<rootDir>/src/__tests__/utils/",
+      "<rootDir>/scripts/"
     ]
   }
 }
