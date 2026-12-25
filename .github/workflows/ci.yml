@@ -47,6 +47,36 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm test -- --ci
 
+      - name: Tooling tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:tooling
+
       - name: Build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run build
+
+      - name: Package and bundle size
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run check-package
+
+  conventions:
+    name: Branch name and commit messages
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Branch name
+        run: node scripts/check-git.mjs branch "$HEAD_REF"
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+
+      - name: Commit messages
+        if: ${{ !cancelled() }}
+        run: node scripts/check-git.mjs range "$BASE_SHA" "$HEAD_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
