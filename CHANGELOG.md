@@ -1,5 +1,23 @@
 ## Changelog
 
+## [2.0.1](https://github.com/mitevskasara/formfusion/compare/v2.0.0...v2.0.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* allow an empty optional field with combined patterns ([c77d0ad](https://github.com/mitevskasara/formfusion/commit/c77d0ad53a14e758ec7f9890fb47cf09a512fe17))
+* always submit a multiple Select as an array ([a1a1331](https://github.com/mitevskasara/formfusion/commit/a1a13313e85cf24e1a04051f106af248d25c7c4b))
+* count all letters in the maxLetters and lettersRange rules ([f1123a0](https://github.com/mitevskasara/formfusion/commit/f1123a0b433ea4ecfaec3d62238a41debfbf4db0))
+* escape pattern characters so browsers apply the built-in patterns ([1ac94ba](https://github.com/mitevskasara/formfusion/commit/1ac94ba1b4f2b225521bece8478df009f5f6f1de))
+* escape special characters in the startsWith and endsWith rules ([e378f7e](https://github.com/mitevskasara/formfusion/commit/e378f7e2ce76058162721549a20652912ea44f27))
+* fill Textarea from initialValues in uncontrolled forms ([c4f89ee](https://github.com/mitevskasara/formfusion/commit/c4f89ee14004640b02d1d001ad2c48c906f763c0))
+* ignore keyboard selection in a Select without options ([b136b96](https://github.com/mitevskasara/formfusion/commit/b136b96e4751b726622dd8ebcc56ec128ec123bb))
+* keep radio values and check the selected radio ([c2f439f](https://github.com/mitevskasara/formfusion/commit/c2f439f6e07f7b8252b1ef332ef9798450b0de2f))
+* let the browser pick the keyboard for native input types ([367033e](https://github.com/mitevskasara/formfusion/commit/367033ea10793dded08618f1dce17cb879adefb7))
+* match full Mastercard numbers ([510d8f8](https://github.com/mitevskasara/formfusion/commit/510d8f89ab215fddc3c29b20b0fa35652bca6c9a))
+* run user event handlers alongside the field's own handlers ([5022660](https://github.com/mitevskasara/formfusion/commit/5022660dd921f6fb81259481c59bec2920c2004e))
+* show a value of 0 in controlled fields ([1f74590](https://github.com/mitevskasara/formfusion/commit/1f74590db148c017c9908c0612244072c26405c2))
+
 ## [2.0.0](https://github.com/mitevskasara/formfusion/compare/v1.2.1...v2.0.0) (2026-10-30)
 
 
