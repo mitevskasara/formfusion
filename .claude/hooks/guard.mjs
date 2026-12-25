@@ -525,8 +525,9 @@ const expandedArgument = (words, expands, splits, command) =>
     (word, i) =>
       i > command &&
       expands[i] &&
-      (splits[i] || !MESSAGE_VALUE_OPTIONS.has(words[i - 1])) &&
-      !/^--(message|title|body)=/.test(word)
+      (splits[i] ||
+        (!MESSAGE_VALUE_OPTIONS.has(words[i - 1]) &&
+          !/^--(message|title|body)=/.test(word)))
   );
 
 const segmentProblem = (

@@ -256,6 +256,12 @@ describe('guard: review gate', () => {
         bash(`V='x ${SKIP_HOOKS}'; git commit -m $V`),
         2,
       ],
+      [
+        'an unquoted variable in --message=',
+        bash(`V='x ${SKIP_HOOKS}'; git commit --message=$V`),
+        2,
+      ],
+      ['a quoted --message= variable', bash('git commit --message="$M"'), 0],
       ['a quoted message variable', bash('git commit -m "$MESSAGE"'), 0],
       ['a config include', bash('git -c include.path=/tmp/cfg commit'), 2],
       [
